@@ -1,0 +1,143 @@
+
+name: Evolution Kernel - SukiSU Integration Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "whyred kernel source branch"
+        required: true
+        default: "back-st21-layered-sched-stable"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: SukiSU Ultra - whyred 4.19
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout whyred Kernel
+        uses: actions/checkout@v4
+        with:
+          repository: user-why-red/android_kernel_xiaomi_sdm660_419
+          ref: ${{ inputs.source_branch }}
+          fetch-depth: 1
+          path: kernel
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex make \
+            python3 python-is-python3 \
+            gcc-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi
+
+      - name: Integrate SukiSU Ultra Builtin
+        working-directory: kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -LSs \
+            https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh \
+            | bash -s builtin
+
+          test -d drivers/kernelsu
+
+          echo "SukiSU source integration detected."
+
+      - name: Configure whyred Kernel
+        working-directory: kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make O=out \
+            ARCH=arm64 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CC=clang-11 \
+            LD=ld.lld-11 \
+            vendor/whyred-perf_defconfig
+
+          scripts/config --file out/.config \
+            --enable KSU \
+            --enable KALLSYMS \
+            --set-str LOCALVERSION "-Evolution" \
+            --disable LOCALVERSION_AUTO \
+            --disable KPM
+
+          make O=out \
+            ARCH=arm64 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CC=clang-11 \
+            LD=ld.lld-11 \
+            olddefconfig
+
+      - name: Audit SukiSU Configuration and Hooks
+        working-directory: kernel
+        shell: bash
+        run: |
+          mkdir -p ../Evolution-SukiSU-Report
+
+          {
+            echo "===== EVOLUTION KERNEL ====="
+            echo "Device: whyred"
+            echo "Kernel: Linux 4.19"
+            echo "SukiSU branch: builtin"
+            echo "Source commit: $(git rev-parse HEAD)"
+            echo ""
+
+            echo "===== KERNEL CONFIG ====="
+            grep -E \
+              'CONFIG_(KSU|KSU_SUSFS|KPM|KALLSYMS|KALLSYMS_ALL|KPROBES|MODULES|EXT4_FS|LOCALVERSION)' \
+              out/.config || true
+
+            echo ""
+            echo "===== SUSFS CONFIG OPTIONS ====="
+            grep -R -nE \
+              'config KSU_SUSFS|CONFIG_KSU_SUSFS' \
+              drivers/kernelsu || true
+
+            echo ""
+            echo "===== KERNEL HOOK LOCATIONS ====="
+            grep -nE \
+              'do_execveat_common|__do_execve_file|SYSCALL_DEFINE3\(faccessat|SYSCALL_DEFINE4\(newfstatat|SYSCALL_DEFINE4\(reboot' \
+              fs/exec.c fs/open.c fs/stat.c kernel/reboot.c || true
+
+            echo ""
+            echo "===== SUKISU HOOK DECLARATIONS ====="
+            grep -R -nE \
+              'ksu_handle_execveat|ksu_handle_faccessat|ksu_handle_stat|ksu_handle_sys_reboot' \
+              drivers/kernelsu/kernel || true
+
+            echo ""
+            echo "===== BUILD SOURCE STATUS ====="
+            test -f drivers/kernelsu/Kconfig \
+              && echo "SukiSU Kconfig: FOUND" \
+              || echo "SukiSU Kconfig: CHECK REQUIRED"
+
+            test -f drivers/kernelsu/Makefile \
+              && echo "SukiSU Makefile: FOUND" \
+              || echo "SukiSU Makefile: CHECK REQUIRED"
+
+          } | tee ../Evolution-SukiSU-Report/report.txt
+
+          cp out/.config \
+            ../Evolution-SukiSU-Report/kernel.config
+
+      - name: Upload SukiSU Audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: Evolution-Kernel-SukiSU-Audit
+          path: Evolution-SukiSU-Report/
+          if-no-files-found: error
+          retention-days: 7
