@@ -28,6 +28,7 @@ jobs:
           fetch-depth: 1
           path: kernel
 
+      
       - name: Install Dependencies
         run: |
           sudo apt-get update
@@ -35,7 +36,11 @@ jobs:
             bc bison flex make \
             python3 python-is-python3 \
             gcc-aarch64-linux-gnu \
-            gcc-arm-linux-gnueabi
+            gcc-arm-linux-gnueabi \
+            clang lld llvm \
+            libssl-dev libelf-dev \
+            device-tree-compiler \
+            cpio rsync zip unzip curl
 
       - name: Integrate SukiSU Ultra Builtin
         working-directory: kernel
@@ -62,8 +67,8 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             CLANG_TRIPLE=aarch64-linux-gnu- \
-            CC=clang-11 \
-            LD=ld.lld-11 \
+            CC=clang \
+            LD=ld.lld \
             vendor/whyred-perf_defconfig
 
           scripts/config --file out/.config \
@@ -78,8 +83,8 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             CLANG_TRIPLE=aarch64-linux-gnu- \
-            CC=clang-11 \
-            LD=ld.lld-11 \
+            CC=clang \
+            LD=ld.lld \
             olddefconfig
 
       - name: Audit SukiSU Configuration and Hooks
