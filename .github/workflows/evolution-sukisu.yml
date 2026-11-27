@@ -1,5 +1,5 @@
 
-name: Evolution Kernel - SukiSU Integration Audit
+name: Evolution Kernel - SukiSU Integration Audit v2
 
 on:
   workflow_dispatch:
@@ -9,13 +9,18 @@ on:
         required: true
         default: "back-st21-layered-sched-stable"
         type: string
+      sukisu_ref:
+        description: "SukiSU Ultra builtin branch or commit"
+        required: true
+        default: "builtin"
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   audit:
-    name: SukiSU Ultra - whyred 4.19
+    name: Evolution - whyred 4.19 SukiSU Audit
     runs-on: ubuntu-22.04
     timeout-minutes: 60
 
@@ -28,7 +33,6 @@ jobs:
           fetch-depth: 1
           path: kernel
 
-      
       - name: Install Dependencies
         run: |
           sudo apt-get update
@@ -44,17 +48,27 @@ jobs:
 
       - name: Integrate SukiSU Ultra Builtin
         working-directory: kernel
+        env:
+          SUKISU_REF: ${{ inputs.sukisu_ref }}
         shell: bash
         run: |
           set -euo pipefail
 
-          curl -LSs \
+          curl -fL \
             https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh \
-            | bash -s builtin
+            -o /tmp/sukisu-setup.sh
 
-          test -d drivers/kernelsu
+          bash /tmp/sukisu-setup.sh builtin
 
-          echo "SukiSU source integration detected."
+          test -e drivers/kernelsu
+          test -f drivers/kernelsu/Kconfig
+          test -f drivers/kernelsu/Makefile
+
+          # Pin the actual SukiSU source to the requested ref.
+          git -C drivers/kernelsu fetch --depth=1 origin "$SUKISU_REF"
+          git -C drivers/kernelsu checkout --detach FETCH_HEAD
+
+          echo "SukiSU source prepared."
 
       - name: Configure whyred Kernel
         working-directory: kernel
@@ -87,62 +101,137 @@ jobs:
             LD=ld.lld \
             olddefconfig
 
-      - name: Audit SukiSU Configuration and Hooks
+      - name: Audit SukiSU Source and Manual Hooks
         working-directory: kernel
         shell: bash
         run: |
-          mkdir -p ../Evolution-SukiSU-Report
+          set -euo pipefail
+
+          REPORT="../Evolution-SukiSU-Report"
+          mkdir -p "$REPORT"
+
+          KSU_DIR="$(realpath drivers/kernelsu)"
 
           {
-            echo "===== EVOLUTION KERNEL ====="
+            echo "===== EVOLUTION KERNEL AUDIT V2 ====="
             echo "Device: whyred"
-            echo "Kernel: Linux 4.19"
-            echo "SukiSU branch: builtin"
-            echo "Source commit: $(git rev-parse HEAD)"
+            echo "Kernel target: Linux 4.19.325"
+            echo "SukiSU mode: builtin"
+            echo "Kernel branch: ${{ inputs.source_branch }}"
+            echo "Kernel commit: $(git rev-parse HEAD)"
+            echo "SukiSU requested ref: ${{ inputs.sukisu_ref }}"
+            echo "SukiSU commit: $(git -C "$KSU_DIR" rev-parse HEAD)"
             echo ""
 
-            echo "===== KERNEL CONFIG ====="
+            echo "===== SOURCE STRUCTURE ====="
+
+            if test -L drivers/kernelsu; then
+              echo "KSU symlink: FOUND"
+              readlink drivers/kernelsu
+            elif test -d drivers/kernelsu; then
+              echo "KSU directory: FOUND"
+            else
+              echo "KSU source: MISSING"
+            fi
+
+            test -f drivers/kernelsu/Kconfig \
+              && echo "KSU Kconfig: FOUND" \
+              || echo "KSU Kconfig: MISSING"
+
+            test -f drivers/kernelsu/Makefile \
+              && echo "KSU Makefile: FOUND" \
+              || echo "KSU Makefile: MISSING"
+
+            grep -n 'kernelsu' drivers/Makefile || true
+            grep -n 'drivers/kernelsu/Kconfig' drivers/Kconfig || true
+
+            echo ""
+            echo "===== FINAL KERNEL CONFIG ====="
+
             grep -E \
-              'CONFIG_(KSU|KSU_SUSFS|KPM|KALLSYMS|KALLSYMS_ALL|KPROBES|MODULES|EXT4_FS|LOCALVERSION)' \
+              'CONFIG_(KSU|KSU_SUSFS|KPM|KALLSYMS|KALLSYMS_ALL|KPROBES|KRETPROBES|MODULES|EXT4_FS|LOCALVERSION)' \
               out/.config || true
 
             echo ""
-            echo "===== SUSFS CONFIG OPTIONS ====="
-            grep -R -nE \
-              'config KSU_SUSFS|CONFIG_KSU_SUSFS' \
-              drivers/kernelsu || true
+            echo "===== SUKISU HOOK DECLARATIONS ====="
+
+            grep -RInE \
+              'ksu_handle_[[:alnum:]_]+' \
+              "$KSU_DIR/kernel" \
+              --include='*.h' \
+              --include='*.c' || true
 
             echo ""
-            echo "===== KERNEL HOOK LOCATIONS ====="
+            echo "===== MANUAL HOOK CALLS IN KERNEL SOURCE ====="
+
+            grep -RInE \
+              'ksu_handle_[[:alnum:]_]+' \
+              fs kernel security drivers include \
+              --include='*.c' \
+              --include='*.h' \
+              2>/dev/null \
+              | grep -v 'drivers/kernelsu/' || true
+
+            echo ""
+            echo "===== RELEVANT KERNEL FUNCTION LOCATIONS ====="
+
             grep -nE \
               'do_execveat_common|__do_execve_file|SYSCALL_DEFINE3\(faccessat|SYSCALL_DEFINE4\(newfstatat|SYSCALL_DEFINE4\(reboot' \
               fs/exec.c fs/open.c fs/stat.c kernel/reboot.c || true
 
             echo ""
-            echo "===== SUKISU HOOK DECLARATIONS ====="
-            grep -R -nE \
-              'ksu_handle_execveat|ksu_handle_faccessat|ksu_handle_stat|ksu_handle_sys_reboot' \
-              drivers/kernelsu/kernel || true
+            echo "===== SUSFS CONFIG DECLARATIONS ====="
+
+            grep -RInE \
+              'config KSU_SUSFS|CONFIG_KSU_SUSFS' \
+              "$KSU_DIR/kernel" \
+              --include='Kconfig' \
+              --include='*.c' \
+              --include='*.h' || true
 
             echo ""
-            echo "===== BUILD SOURCE STATUS ====="
-            test -f drivers/kernelsu/Kconfig \
-              && echo "SukiSU Kconfig: FOUND" \
-              || echo "SukiSU Kconfig: CHECK REQUIRED"
+            echo "===== CONFIGURATION VALIDATION ====="
 
-            test -f drivers/kernelsu/Makefile \
-              && echo "SukiSU Makefile: FOUND" \
-              || echo "SukiSU Makefile: CHECK REQUIRED"
+            if grep -q '^CONFIG_KSU=y$' out/.config; then
+              echo "KSU_CONFIG: PASS"
+            else
+              echo "KSU_CONFIG: FAIL"
+            fi
 
-          } | tee ../Evolution-SukiSU-Report/report.txt
+            if grep -q '^CONFIG_MODULES=y$' out/.config; then
+              echo "MODULES: ENABLED"
+            else
+              echo "MODULES: DISABLED"
+            fi
 
-          cp out/.config \
-            ../Evolution-SukiSU-Report/kernel.config
+            if grep -q '^CONFIG_KPROBES=y$' out/.config; then
+              echo "KPROBES: ENABLED"
+            else
+              echo "KPROBES: DISABLED (not required by builtin)"
+            fi
+
+            echo ""
+            echo "===== AUDIT LIMITATIONS ====="
+            echo "This workflow checks source declarations and call sites."
+            echo "It does not prove runtime hook correctness."
+            echo "It does not compile or boot the kernel."
+            echo "It does not verify SUSFS 2.4.0 compatibility."
+            echo "It does not integrate NoMount."
+
+          } | tee "$REPORT/report.txt"
+
+          cp out/.config "$REPORT/kernel.config"
+
+          git -C "$KSU_DIR" rev-parse HEAD \
+            > "$REPORT/sukisu-commit.txt"
+
+          git rev-parse HEAD \
+            > "$REPORT/kernel-commit.txt"
 
       - name: Upload SukiSU Audit
         uses: actions/upload-artifact@v4
         with:
-          name: Evolution-Kernel-SukiSU-Audit
+          name: Evolution-Kernel-SukiSU-Audit-v2
           path: Evolution-SukiSU-Report/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
